@@ -77,7 +77,6 @@ $create.Add_Click({
   if ($ok) { Update-Files }
   $log.Text = $lines -join "`r`n"
   $form.UseWaitCursor = $false; $create.Enabled = $true
-  if ($ok) { Start-Process explorer.exe -ArgumentList "/select,`"$($lines[-1])`"" }
 })
 
 $form.Add_Shown({ Update-Files; $form.Activate(); [void]$create.Focus() })
