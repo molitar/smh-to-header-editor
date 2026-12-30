@@ -1,0 +1,4 @@
+# Your own rules and lists stay out of the repository
+*.json
+*.conf
+*.zip

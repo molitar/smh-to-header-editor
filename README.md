@@ -1,0 +1,42 @@
+# SMH to Header Editor
+
+Converts [Simple Modify Headers - Extended](https://github.com/warren-bank/crx-simple-modify-headers) rules, including the monthly Imagus `SMH_RULES` list, into an import file for [Header Editor](https://github.com/FirefoxBar/HeaderEditor).
+
+## Why this exists
+
+With SMH - Extended turned on, verification codes from sites like cvs.com did not arrive, even though no rule was for those sites. After switching to Header Editor with the same rules, signing in with a code works again.
+
+The code of SMH - Extended 6.6.0 has a leak. A page or script can send a specially tagged request (`x-simple-modify-headers-*`, or an `SMH;` value) to change its own headers. SMH adds that change to its active rules for **every site**, and it stays until the rules are reloaded. In a test running SMH's own code, one tagged request made the next request to cvs.com go out with another site's `Origin` and `Referer`. It was not traced whether this exact bug blocked the codes.
+
+SMH - Extended was last updated in April 2026. Header Editor is actively maintained, and in testing it left the headers alone on a site with no matching rule.
+
+## Use it in the browser
+
+1. Download this repository and open `SMH_to_HeaderEditor.html`. It works offline and uploads nothing.
+2. Box 1: the monthly `Imagus_*.zip`, a `SMH_RULES_*.conf`, or your own SMH config.
+3. Box 2 (optional): your Header Editor export or your own SMH config, to merge with.
+4. Save the file. In Header Editor use Export and Import > Import, then Save.
+5. Turn SMH off, so the two do not both edit the same requests.
+
+## One click on Windows
+
+Needs [Node.js](https://nodejs.org) 21.2 or newer. Keep the three program files together in one folder.
+
+1. Put the new `Imagus_*.zip` or `SMH_RULES_*.conf` in the folder.
+2. Double-click `Merge_to_HeaderEditor.bat`.
+3. Import the `HeaderEditor_MERGED_*.json` it shows you.
+
+It merges with the newest `HeaderEditor_*.json` or `HE_*.json` in the folder. On the first run it uses your `SimpleModifyHeader*.conf` instead, if there is one.
+
+## Good to know
+
+- The new list wins where both files have the same rule. Rules only in the previous file are kept, and so are names, groups and on/off choices.
+- Rules removed from a newer list stay until you delete them.
+- Plain-text addresses are matched as plain text, with `;` as "or" and `*` as a wildcard. SMH - Extended reads them as regex, so addresses containing `?` or `;` often never matched there.
+- "Modify" rules also add the header when it is missing. SMH only changed an existing one.
+- Rules use Header Editor's Web Request mode, because many Imagus rules match a marker such as `#fb_header`.
+- Tested with Header Editor 5.7.0 on Firefox.
+
+## License
+
+MIT

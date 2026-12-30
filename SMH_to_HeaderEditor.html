@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SMH to Header Editor</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; max-width: 1200px; margin: 24px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  #drop { border: 2px dashed #888; border-radius: 8px; padding: 28px; text-align: center; margin: 16px 0; }
+  button { font: inherit; padding: 6px 16px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #8884; vertical-align: top; }
+  td.code { font-family: Consolas, monospace; word-break: break-all; }
+  #notes li { margin: 2px 0; }
+  #error { color: #d33; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Simple Modify Headers to Header Editor</h1>
+<p>Everything happens on this page. Nothing is uploaded, and your files are not changed.</p>
+<div id="drop">
+  <p>1. New Imagus list: monthly <b>Imagus_*.zip</b> or <b>SMH_RULES_*.conf</b> <input type="file" id="file" accept=".zip,.conf,.txt,.json"></p>
+  <p>2. Previous file: last <b>Header Editor .json</b> (or your own SMH .conf). Leave empty to only convert. <input type="file" id="oldFile" accept=".json,.conf,.txt"></p>
+  <label>Group name in Header Editor: <input id="group" value="Imagus SMH"></label>
+</div>
+<p id="error"></p>
+<div id="result" hidden>
+  <p><b id="count"></b> <button id="save">Save Header Editor file</button></p>
+  <p>Then in Header Editor: Export and Import &rarr; Import &rarr; pick the saved file &rarr; Save.</p>
+  <ul id="notes"></ul>
+  <table>
+    <thead><tr><th>Name</th><th>Source</th><th>On</th><th>Direction</th><th>URL match (regex)</th><th>Change</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+
+<script id="converter">
+// Converts a parsed SMH config to { output, notes }. No page access, so it can be tested alone.
+function convertSmh(config, groupName) {
+  const notes = [];
+  const output = { request: [], sendHeader: [], receiveHeader: [], receiveBody: [] };
+  if (!config || typeof config.headers !== 'object' || config.headers === null) {
+    throw new Error('This is not a Simple Modify Headers config (no "headers" list).');
+  }
+
+  const flat = Array.isArray(config.headers);
+  const groups = flat ? { default: config.headers } : config.headers;
+  // Original SMH only looks at the URL box when use_url_contains is on.
+  const ignoreUrls = flat && config.use_url_contains === false;
+  if (ignoreUrls) notes.push('"Use url contains" was off in this file, so every rule applies to all sites.');
+  const target = String(config.target_page || '').replace(/ /g, '');
+  if (flat && target && target !== '*') {
+    notes.push('The "target page" limit (' + target + ') has no equivalent and was not converted.');
+  }
+
+  // These may legitimately appear more than once, so "add" must not replace the existing one.
+  const REPEATABLE = ['cookie', 'set-cookie', 'content-security-policy', 'content-security-policy-report-only'];
+  const usedNames = { sendHeader: new Set(), receiveHeader: new Set() };
+  const seen = new Set();
+  let duplicates = 0;
+
+  const escapeRegex = s => s.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&').replace(/\\\//g, '/');
+  const looksLikeRegex = s => /\\|^\^|\$$|\.\*|\.\+|\(\?|\|/.test(s);
+
+  function toRegex(text, label) {
+    if (looksLikeRegex(text)) {
+      try { new RegExp(text); return text; } catch (e) {
+        notes.push(label + ': invalid regex, treated as plain text.');
+      }
+    }
+    // Plain text: ";" separates alternatives, "*" is a wildcard.
+    const parts = text.split(';').map(p => p.trim()).filter(Boolean)
+      .map(p => p.split('*').map(escapeRegex).join('.*'));
+    return parts.join('|');
+  }
+
+  function makeName(rule, table, url) {
+    let base = String(rule.comment ?? '').trim();
+    if (!base || base === 'undefined' || base === 'null') {
+      base = (url.replace(/^https?:\/\//, '').replace(/[\\^$]/g, '').split(/[\/;]/).find(Boolean) || 'All sites')
+        + ' ' + rule.header_name;
+    }
+    let name = base;
+    if (usedNames[table].has(name)) name = base + ' (' + rule.header_name + ')';
+    for (let n = 2; usedNames[table].has(name); n++) name = base + ' (' + rule.header_name + ' ' + n + ')';
+    usedNames[table].add(name);
+    return name;
+  }
+
+  // Actions Header Editor cannot express as a simple edit become a small function.
+  function functionCode(rule, isRequest) {
+    const key = JSON.stringify(rule.header_name);
+    const value = JSON.stringify(String(rule.header_value ?? ''));
+    if (rule.action === 'delete') {
+      const prefix = JSON.stringify(rule.header_name.slice(0, -1).toLowerCase());
+      return 'for (let i = val.length - 1; i >= 0; i--) {\n' +
+             '  if (val[i].name.toLowerCase().startsWith(' + prefix + ')) val.splice(i, 1);\n}';
+    }
+    const add = rule.action === 'cookie_add_or_modify';
+    if (isRequest) {
+      return 'const key = ' + key + ';\n' +
+        'let h = val.find(x => x.name.toLowerCase() === "cookie");\n' +
+        'const list = (h ? h.value : "").split(";").map(x => x.trim()).filter(x => x && !x.startsWith(key + "="));\n' +
+        (add ? 'list.push(key + "=" + ' + value + ');\n' +
+               'if (!h) { h = { name: "Cookie", value: "" }; val.push(h); }\n' : '') +
+        'if (h) h.value = list.join("; ");';
+    }
+    return 'const key = ' + key + ';\n' +
+      'const i = val.findIndex(x => x.name.toLowerCase() === "set-cookie" && x.value.trim().toLowerCase().startsWith(key.toLowerCase() + "="));\n' +
+      (add ? 'const old = i < 0 ? "" : val[i].value;\n' +
+             'const text = key + "=" + ' + value + ' + (old.includes(";") ? old.slice(old.indexOf(";")) : "");\n' +
+             'if (i < 0) val.push({ name: "Set-Cookie", value: text }); else val[i].value = text;'
+           : 'if (i >= 0) val.splice(i, 1);');
+  }
+
+  for (const [smhGroup, rules] of Object.entries(groups)) {
+    if (!Array.isArray(rules)) continue;
+    const isDefault = smhGroup === 'default';
+    if (!isDefault && rules.length) {
+      notes.push('SMH group "' + smhGroup + '" was converted switched off, because the file does not say if it was active.');
+    }
+    let previousUrl = '';
+    rules.forEach((rule, index) => {
+      const label = String(rule.comment || 'Rule ' + (index + 1));
+      const known = ['add', 'modify', 'add_or_modify', 'delete', 'cookie_add_or_modify', 'cookie_delete'];
+      if (!rule.header_name || !known.includes(rule.action) || !['req', 'res'].includes(rule.apply_on)) {
+        notes.push(label + ': incomplete or unknown rule, skipped.');
+        return;
+      }
+      // In the Extended version an empty URL box means "same as the rule above".
+      let url = String(rule.url_contains ?? '').trim();
+      if (url) previousUrl = url;
+      else if (!flat) url = previousUrl;
+      if (!url && !flat) {
+        notes.push(label + ': no URL, and SMH never ran it, skipped.');
+        return;
+      }
+
+      const identity = JSON.stringify([smhGroup, url, rule.action, rule.header_name.toLowerCase(),
+        rule.header_value, rule.apply_on, rule.status]);
+      if (seen.has(identity)) { duplicates++; return; }
+      seen.add(identity);
+
+      const isRequest = rule.apply_on === 'req';
+      const table = isRequest ? 'sendHeader' : 'receiveHeader';
+      const header = rule.header_name.trim().toLowerCase();
+      const isFunction = rule.action.startsWith('cookie_') || (rule.action === 'delete' && header.endsWith('*'));
+      const regex = ignoreUrls ? '' : toRegex(url, label);
+      const item = {
+        enable: isDefault && rule.status === 'on',
+        name: makeName(rule, table, url),
+        ruleType: isRequest ? 'modifySendHeader' : 'modifyReceiveHeader',
+        isFunction,
+        code: isFunction ? functionCode(rule, isRequest) : '',
+        group: isDefault ? groupName : groupName + ' - ' + smhGroup,
+        // "auto" would use the browser's own rule engine, where "#fb_header" style markers are not dependable.
+        forceRunner: 'web_request',
+        condition: regex ? { regex, ignoreCase: true } : { all: true },
+      };
+      if (!isFunction) {
+        const operation = rule.action === 'delete' ? 'remove'
+          : rule.action === 'add' && REPEATABLE.includes(header) ? 'append' : 'set';
+        item.headerItems = [{ name: header, value: operation === 'remove' ? '' : String(rule.header_value ?? '').trim(), operation }];
+      }
+      output[table].push(item);
+    });
+  }
+  if (duplicates) notes.push(duplicates + ' exact duplicate rule(s) removed.');
+  return { output, notes };
+}
+
+const isHeaderEditorFile = data => !!data && ['sendHeader', 'receiveHeader', 'request', 'receiveBody'].some(t => Array.isArray(data[t]));
+
+// Merges the previous file into the new list. The new list wins; rules only in the previous file are kept.
+// Matched rules keep their previous name, group and on/off state, because Header Editor overrides by name.
+function mergeRules(newOutput, oldOutput) {
+  const output = { request: [], sendHeader: [], receiveHeader: [], receiveBody: [] };
+  const source = new Map();
+  const counts = { 'new': 0, changed: 0, same: 0, kept: 0 };
+  const headerOf = r => r.isFunction ? 'function ' + r.code : (r.headerItems || []).map(h => h.name.toLowerCase()).join(',');
+  const place = r => { const { ignoreCase, ...rest } = r.condition || {}; return JSON.stringify(rest, Object.keys(rest).sort()); };
+  const identity = r => headerOf(r) + '|' + place(r);
+  const effect = r => identity(r) + JSON.stringify((r.headerItems || []).map(h => [h.value, h.operation]));
+  const copy = r => { const c = { ...r }; delete c.id; return c; };
+
+  for (const table of Object.keys(output)) {
+    const fresh = (newOutput[table] || []).map(copy);
+    const old = (oldOutput[table] || []).map(copy);
+    const claimed = new Set();
+    const match = new Map();
+    const pair = test => {
+      for (const n of fresh) {
+        if (match.has(n)) continue;
+        const o = old.find(x => !claimed.has(x) && test(n, x));
+        if (o) { claimed.add(o); match.set(n, o); }
+      }
+    };
+    pair((n, o) => identity(n) === identity(o) && n.name === o.name);
+    pair((n, o) => identity(n) === identity(o));
+    pair((n, o) => n.name === o.name && headerOf(n) === headerOf(o)); // same rule, new address
+
+    const freshIds = new Set(fresh.map(identity));
+    // An unmatched old rule for the same address and header is replaced by the new list's version.
+    const kept = old.filter(o => !claimed.has(o) && !freshIds.has(identity(o)));
+    const result = [];
+    const names = new Set();
+    for (const o of kept) { names.add(o.name); result.push(o); source.set(o, 'kept'); counts.kept++; }
+    for (const [n, o] of match) {
+      const kind = effect(n) === effect(o) ? 'same' : 'changed';
+      Object.assign(n, { name: o.name, group: o.group || n.group, enable: o.enable !== false });
+      names.add(n.name); result.push(n); source.set(n, kind); counts[kind]++;
+    }
+    for (const n of fresh) {
+      if (match.has(n)) continue;
+      const base = n.name;
+      for (let i = 2; names.has(n.name); i++) n.name = base + ' [' + i + ']';
+      names.add(n.name); result.push(n); source.set(n, 'new'); counts['new']++;
+    }
+    output[table] = result.sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true, sensitivity: 'base' }));
+  }
+  return { output, source, counts };
+}
+
+function build(newConfig, oldData, groupName) {
+  if (isHeaderEditorFile(newConfig)) throw new Error('File 1 is a Header Editor file. It belongs in box 2.');
+  const fresh = convertSmh(newConfig, groupName);
+  if (!oldData) return { output: fresh.output, notes: fresh.notes, source: new Map() };
+  const old = isHeaderEditorFile(oldData) ? { output: oldData, notes: [] } : convertSmh(oldData, groupName);
+  const merged = mergeRules(fresh.output, old.output);
+  const c = merged.counts;
+  return { ...merged, notes: ['From the new list: ' + c['new'] + ' new, ' + c.changed + ' changed, ' + c.same + ' the same.',
+    c.kept + ' rules were only in the previous file and were kept.', ...fresh.notes, ...old.notes.map(n => 'Previous file: ' + n)] };
+}
+
+// Reads the SMH list from raw file bytes: a .conf/.json, or the monthly zip that contains SMH_RULES_*.conf.
+async function readRules(bytes) {
+  const parse = b => JSON.parse(new TextDecoder().decode(b).replace(/^\uFEFF/, ''));
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return parse(bytes);
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = bytes.length - 22;
+  while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('The zip file is damaged.');
+  let at = v.getUint32(end + 16, true);
+  for (let i = v.getUint16(end + 10, true); i > 0; i--) {
+    const method = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true), nameLen = v.getUint16(at + 28, true);
+    const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLen));
+    if (/(^|\/)SMH_RULES[^\/]*\.conf$/i.test(name)) {
+      const local = v.getUint32(at + 42, true);
+      const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+      const data = bytes.slice(start, start + size);
+      if (method === 0) return parse(data);
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return parse(new Uint8Array(await new Response(stream).arrayBuffer()));
+    }
+    at += 46 + nameLen + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+  }
+  throw new Error('No SMH_RULES_*.conf inside this zip.');
+}
+</script>
+
+<script id="page">
+const $ = id => document.getElementById(id);
+let config = null, previous = null, output = null;
+
+function show() {
+  $('error').textContent = '';
+  $('result').hidden = true;
+  if (!config) return;
+  try {
+    const result = build(config, previous, $('group').value.trim() || 'Imagus SMH');
+    output = result.output;
+    const all = [...output.request, ...output.sendHeader, ...output.receiveHeader, ...output.receiveBody];
+    $('count').textContent = all.length + ' rules ready.';
+    $('notes').replaceChildren(...result.notes.map(n => Object.assign(document.createElement('li'), { textContent: n })));
+    $('rows').replaceChildren(...all.map(r => {
+      const h = r.headerItems && r.headerItems[0];
+      const change = r.isFunction ? 'function' : !h ? r.ruleType : h.operation === 'remove' ? 'remove ' + h.name : h.operation + ' ' + h.name + ': ' + h.value;
+      const tr = document.createElement('tr');
+      [r.name, result.source.get(r) || 'new', r.enable ? 'yes' : 'no', r.ruleType === 'modifySendHeader' ? 'request' : 'response',
+        r.condition?.regex || (r.condition?.all ? '(all sites)' : JSON.stringify(r.condition)), change].forEach((text, i) => {
+        const td = document.createElement('td');
+        td.textContent = text;
+        if (i > 3) td.className = 'code';
+        tr.append(td);
+      });
+      return tr;
+    }));
+    $('result').hidden = false;
+  } catch (e) { $('error').textContent = e.message; }
+}
+
+async function load(file, isPrevious) {
+  let data = null, problem = '';
+  if (file) {
+    try { data = await readRules(new Uint8Array(await file.arrayBuffer())); }
+    catch (e) { problem = 'Could not read ' + file.name + ': ' + e.message; }
+  }
+  if (isPrevious) previous = data; else config = data;
+  show();
+  if (problem) { $('error').textContent = problem; $('result').hidden = true; }
+}
+
+$('file').onchange = e => load(e.target.files[0], false);
+$('oldFile').onchange = e => load(e.target.files[0], true);
+$('group').oninput = show;
+$('save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(output, null, '\t')], { type: 'application/json' }));
+  a.download = 'HeaderEditor_MERGED_' + new Date().toISOString().slice(0, 10) + '.json';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+};
+</script>
+</body>
+</html>
