@@ -45,5 +45,5 @@ const read = name => readRules(new Uint8Array(fs.readFileSync(path.join(folder, 
   }
   console.log('\nImport this file in Header Editor:\n' + path.join(folder, outName));
   // Show the file in Explorer when started from the .bat (no folder given).
-  if (!process.argv[2]) require('child_process').spawn('explorer.exe', ['/select,' + path.join(folder, outName)], { detached: true, stdio: 'ignore' }).unref();
+  if (!process.argv[2]) require('child_process').spawn('explorer.exe', ['/select,"' + path.join(folder, outName) + '"'], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
 })().catch(e => { console.error('ERROR: ' + e.message); process.exitCode = 1; });
