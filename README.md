@@ -22,13 +22,14 @@ SMH - Extended was last updated in April 2026. Header Editor is actively maintai
 
 Needs [Node.js](https://nodejs.org) 21.2 or newer. Keep all program files together in one folder, anywhere you like.
 
-1. Download the new `Imagus_*.zip` and import its sieve into Imagus.
+1. Download the new `Imagus_*.zip`. There is no need to extract it.
 2. Double-click `Merge_to_HeaderEditor.bat`. The window fills in the newest list from your Downloads folder and the previous file from its own folder.
 3. Click **Create import file**, then import the `HeaderEditor_MERGED_*.json` it shows you.
+4. The other files in the zip are extracted for you: import the sieve from the `Imagus Sieve` subfolder into Imagus, and the filters from the `UBO Filters` subfolder into uBlock Origin.
 
 If your browser saves somewhere else, use Browse once and the window remembers that folder. On the first run it uses a `SimpleModifyHeader*.conf` from its own folder as the previous file, if there is one.
 
-**Cleanup:** after a successful merge, the used list goes to the Recycle Bin. So do the older lists, `SimpleModifyHeader*.conf`, `HeaderEditor_*.json` and `HE_*.json` files in the program's own folder. Only the new merged file stays, for the next merge. Untick the box to keep everything.
+**Cleanup:** after a successful merge, the used list goes to the Recycle Bin. So do the older lists, `SimpleModifyHeader*.conf`, `HeaderEditor_*.json` and `HE_*.json` files in the program's own folder, and older sieve and filter files in the two subfolders. Only the new files stay. Untick the box to keep everything.
 
 ## Good to know
 

@@ -11,8 +11,15 @@ const option = name => { const i = args.indexOf(name); return i < 0 ? '' : args[
 
 const page = fs.readFileSync(path.join(folder, 'SMH_to_HeaderEditor.html'), 'utf8');
 const code = page.match(/<script id="converter">([\s\S]*?)<\/script>/)[1];
-const { build, readRules, isHeaderEditorFile } = new Function(code + '\nreturn { build, readRules, isHeaderEditorFile };')();
+const { build, readRules, isHeaderEditorFile, isZip, zipFiles } =
+  new Function(code + '\nreturn { build, readRules, isHeaderEditorFile, isZip, zipFiles };')();
 const read = file => readRules(new Uint8Array(fs.readFileSync(file)));
+
+// Other files in the monthly zip, and the subfolder each one is extracted to.
+const EXTRAS = [
+  { label: 'Imagus sieve', dir: 'Imagus Sieve', test: name => /^Imagus_sieve.*\.json$/i.test(name) },
+  { label: 'uBO filters', dir: 'UBO Filters', test: name => /^uBO_FILTERS.*\.txt$/i.test(name) },
+];
 
 const isList = name => /^SMH_RULES.*\.conf$/i.test(name) || /^Imagus.*\.zip$/i.test(name);
 const isMerged = name => /^(HeaderEditor_|HE_).*\.json$/i.test(name);
@@ -50,6 +57,20 @@ function recycle(files) {
   return files.filter(f => fs.existsSync(f));
 }
 
+// Unpacks the extras in memory, so a damaged zip stops the merge before anything is written.
+async function readExtras(listFile) {
+  const bytes = new Uint8Array(fs.readFileSync(listFile));
+  if (!isZip(bytes)) return [];
+  const files = zipFiles(bytes);
+  const found = [];
+  for (const extra of EXTRAS) {
+    const file = files.find(f => extra.test(path.posix.basename(f.name)));
+    if (file) found.push({ ...extra, file: path.join(folder, extra.dir, path.posix.basename(file.name)), data: await file.read() });
+    else console.log('NOTE: no ' + extra.label + ' in this zip.');
+  }
+  return found;
+}
+
 async function merge(listFile, previousFile, keep) {
   if (!listFile) throw new Error('Choose the new Imagus zip or SMH_RULES file.');
   listFile = path.resolve(listFile);
@@ -59,6 +80,7 @@ async function merge(listFile, previousFile, keep) {
     throw new Error(path.basename(previousFile) + ' is not a Header Editor file.');
   }
 
+  const extras = await readExtras(listFile);
   const { output, notes, source } = build(list, previous, 'Imagus SMH');
   const before = filesIn(folder);
   const d = new Date();
@@ -67,6 +89,11 @@ async function merge(listFile, previousFile, keep) {
   fs.writeFileSync(outFile, JSON.stringify(output, null, '\t'), { flag: 'wx' });
   if (JSON.stringify(await read(outFile)) !== JSON.stringify(output)) {
     throw new Error('The merged file was not written correctly. Nothing was cleaned up.');
+  }
+
+  for (const extra of extras) {
+    fs.mkdirSync(path.dirname(extra.file), { recursive: true });
+    fs.writeFileSync(extra.file, extra.data);
   }
 
   if (dateIn(previousFile) && dateIn(listFile) && dateIn(listFile) < dateIn(previousFile)) {
@@ -85,13 +112,16 @@ async function merge(listFile, previousFile, keep) {
       const name = path.basename(f);
       return isMerged(name) || isOwnConfig(name) || (isList(name) && dateIn(f) && dateIn(f) <= dateIn(listFile));
     });
-    const files = [...new Set([listFile, ...usedUp])];
+    // In the subfolders, the version just extracted replaces the older ones.
+    const oldExtras = extras.flatMap(e => pick(filesIn(path.dirname(e.file)), e.test).filter(f => f.toLowerCase() !== e.file.toLowerCase()));
+    const files = [...new Set([listFile, ...usedUp, ...oldExtras])];
     const left = recycle(files);
     const names = list => list.map(f => path.basename(f)).join(', ');
     const gone = files.filter(f => !left.includes(f));
     if (gone.length) console.log('\nMoved to the Recycle Bin: ' + names(gone));
     if (left.length) console.log('\nCould not remove: ' + names(left));
   }
+  for (const extra of extras) console.log('\nExtracted ' + extra.label + ':\n' + extra.file);
   console.log('\nImport this file in Header Editor:\n' + outFile);
 }
 

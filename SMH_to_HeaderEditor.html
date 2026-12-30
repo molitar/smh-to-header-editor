@@ -233,29 +233,44 @@ function build(newConfig, oldData, groupName) {
     c.kept + ' rules were only in the previous file and were kept.', ...fresh.notes, ...old.notes.map(n => 'Previous file: ' + n)] };
 }
 
-// Reads the SMH list from raw file bytes: a .conf/.json, or the monthly zip that contains SMH_RULES_*.conf.
-async function readRules(bytes) {
-  const parse = b => JSON.parse(new TextDecoder().decode(b).replace(/^\uFEFF/, ''));
-  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return parse(bytes);
+const isZip = bytes => bytes[0] === 0x50 && bytes[1] === 0x4b;
+
+// Returns the files in a zip as { name, read }, where read() gives the unpacked bytes.
+function zipFiles(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = bytes.length - 22;
   while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
   if (end < 0) throw new Error('The zip file is damaged.');
+  const files = [];
   let at = v.getUint32(end + 16, true);
   for (let i = v.getUint16(end + 10, true); i > 0; i--) {
-    const method = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true), nameLen = v.getUint16(at + 28, true);
+    const method = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true), fullSize = v.getUint32(at + 24, true);
+    const nameLen = v.getUint16(at + 28, true), local = v.getUint32(at + 42, true);
     const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLen));
-    if (/(^|\/)SMH_RULES[^\/]*\.conf$/i.test(name)) {
-      const local = v.getUint32(at + 42, true);
+    files.push({ name, read: async () => {
       const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
-      const data = bytes.slice(start, start + size);
-      if (method === 0) return parse(data);
-      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-      return parse(new Uint8Array(await new Response(stream).arrayBuffer()));
-    }
+      let data = bytes.slice(start, start + size);
+      if (method !== 0) {
+        const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        try { data = new Uint8Array(await new Response(stream).arrayBuffer()); } catch { data = []; }
+      }
+      if (data.length !== fullSize) throw new Error('The zip file is damaged (' + name + ').');
+      return data;
+    } });
     at += 46 + nameLen + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
   }
-  throw new Error('No SMH_RULES_*.conf inside this zip.');
+  return files;
+}
+
+// Reads the SMH list from raw file bytes: a .conf/.json, or the monthly zip that contains SMH_RULES_*.conf.
+async function readRules(bytes) {
+  let data = bytes;
+  if (isZip(bytes)) {
+    const file = zipFiles(bytes).find(f => /(^|\/)SMH_RULES[^\/]*\.conf$/i.test(f.name));
+    if (!file) throw new Error('No SMH_RULES_*.conf inside this zip.');
+    data = await file.read();
+  }
+  return JSON.parse(new TextDecoder().decode(data).replace(/^\uFEFF/, ''));
 }
 </script>
 
