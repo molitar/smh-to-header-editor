@@ -55,7 +55,11 @@ function Update-Files {
   $found = & node $tool --find $script:downloads.TrimEnd('\') | ConvertFrom-Json
   $listBox.Text = $found.list
   $oldBox.Text = $found.previous
-  if (-not $found.list) { $log.Text = "No new list found in $($script:downloads).`r`nDownload the new Imagus zip and open this window again, or use Browse." }
+  if ($found.already) {
+    $log.Text = "$(Split-Path -Leaf $found.already) is already merged into your previous file, so there is nothing to do.`r`nTo merge it again anyway, pick it with Browse."
+  } elseif (-not $found.list) {
+    $log.Text = "No new list found in $($script:downloads).`r`nDownload the new Imagus zip and open this window again, or use Browse."
+  }
 }
 
 $listBrowse.Add_Click({

@@ -31,13 +31,13 @@ function newestPrevious() {
 // Newest list that was not merged yet. Merged files carry the date of their list in the name.
 async function newestList(downloads) {
   const merged = pick(filesIn(folder), isMerged).map(dateIn).sort().pop() || '';
-  const lists = pick([...filesIn(downloads), ...(path.resolve(downloads) === folder ? [] : filesIn(folder))], isList)
-    .filter(f => !dateIn(f) || dateIn(f) > merged)
+  const all = pick([...filesIn(downloads), ...(path.resolve(downloads) === folder ? [] : filesIn(folder))], isList)
     .sort((a, b) => dateIn(b).localeCompare(dateIn(a)) || modified(b) - modified(a));
+  const lists = all.filter(f => !dateIn(f) || dateIn(f) > merged);
   for (const file of lists) {
-    try { await read(file); return file; } catch { /* unreadable or not a rule list, try the next one */ }
+    try { await read(file); return { list: file, already: '' }; } catch { /* unreadable or not a rule list, try the next one */ }
   }
-  return '';
+  return { list: '', already: all.find(f => dateIn(f) && dateIn(f) <= merged) || '' };
 }
 
 // Sends files to the Windows Recycle Bin and returns the ones that are still there.
@@ -97,7 +97,7 @@ async function merge(listFile, previousFile, keep) {
 
 (async () => {
   if (args.includes('--find')) {
-    console.log(JSON.stringify({ list: await newestList(option('--find') || folder), previous: newestPrevious() }));
+    console.log(JSON.stringify({ ...await newestList(option('--find') || folder), previous: newestPrevious() }));
   } else {
     await merge(option('--list'), option('--previous'), args.includes('--keep'));
   }
