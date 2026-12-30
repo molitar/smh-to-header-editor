@@ -2,6 +2,19 @@
 
 Converts [Simple Modify Headers - Extended](https://github.com/warren-bank/crx-simple-modify-headers) rules, including the monthly Imagus `SMH_RULES` list, into an import file for [Header Editor](https://github.com/FirefoxBar/HeaderEditor).
 
+## What it does
+
+- Reads the monthly Imagus zip directly, with no need to extract it.
+- Converts the `SMH_RULES` list and merges it with your existing Header Editor rules. Your own rules and on/off choices are kept.
+- Fixes rules that SMH - Extended never matched, because it reads `?` and `;` as regex.
+- Works offline and uploads nothing.
+
+The Windows launcher also:
+
+- finds the newest zip in your Downloads folder and your previous merged file, and tells you if the newest list is already merged
+- extracts the Imagus sieve and the uBO filters into their own subfolders, ready to import
+- moves the used files to the Recycle Bin afterwards, if you leave that box ticked
+
 ## Why this exists
 
 With SMH - Extended turned on, verification codes from sites like cvs.com did not arrive, even though no rule was for those sites. After switching to Header Editor with the same rules, signing in with a code works again.
@@ -39,6 +52,17 @@ If your browser saves somewhere else, use Browse once and the window remembers t
 - "Modify" rules also add the header when it is missing. SMH only changed an existing one.
 - Rules use Header Editor's Web Request mode, because many Imagus rules match a marker such as `#fb_header`.
 - Tested with Header Editor 5.7.0 on Firefox.
+
+## Changes
+
+**2026-12-30**
+
+- First version: converts and merges SMH rules for Header Editor.
+- The launcher is now a window that fills in both files by itself.
+- Used files are moved to the Recycle Bin after a successful merge.
+- The Imagus sieve and uBO filters are extracted from the zip.
+
+If you downloaded an earlier copy, get the whole package again, because the program files depend on each other.
 
 ## License
 
